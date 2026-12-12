@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from importlib import resources
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -12,8 +13,20 @@ import sys
 from typing import Any
 
 from ..errors import ToCodeError
+from ..metadata import write_text_atomic
 
 SKILL_NAME = "tocode"
+
+# Clients registered with `tocode mcp --install`; `all` means every one.
+MCP_CLIENTS = ("claude", "codex", "omc", "omp")
+# omc and omp (oh-my-pi) read MCP servers from <agent dir>/mcp.json; the
+# variables move the agent dir (omc also honours omp's).
+_AGENT_DIRS = {
+    "omc": (("OMC_CODING_AGENT_DIR", "PI_CODING_AGENT_DIR"), ".omc"),
+    "omp": (("PI_CODING_AGENT_DIR",), ".omp"),
+}
+_AGENT_LABELS = {"omc": "omc", "omp": "omp (oh-my-pi)"}
+_MCP_SCHEMA = "https://raw.githubusercontent.com/can1357/oh-my-pi/main/packages/coding-agent/src/config/mcp-schema.json"
 
 
 # --------------------------------------------------------------------------
@@ -97,6 +110,10 @@ def config_text() -> str:
         {"mcpServers": {"tocode": {"command": head, "args": rest}}}, indent=2
     )
     toml_args = ", ".join(json.dumps(item) for item in rest)
+    agent_block = json.dumps(
+        {"mcpServers": {"tocode": {"type": "stdio", "command": head, "args": rest}}},
+        indent=2,
+    )
     return "\n".join(
         [
             "Claude Code:",
@@ -107,6 +124,9 @@ def config_text() -> str:
             f"  command = {json.dumps(head)}",
             f"  args = [{toml_args}]",
             "",
+            f"omc ({agent_mcp_path('omc')}) and omp ({agent_mcp_path('omp')}):",
+            *("  " + line for line in agent_block.splitlines()),
+            "",
             "Other clients (Claude Desktop, Cursor, VS Code, ...):",
             *("  " + line for line in json_block.splitlines()),
         ]
@@ -116,12 +136,14 @@ def config_text() -> str:
 def install_clients(clients: list[str]) -> list[str]:
     done: list[str] = []
     command = server_command()
-    if "claude" in clients:
-        claude = shutil.which("claude")
-        if claude is None:
+    claude = shutil.which("claude") if "claude" in clients else None
+    if "claude" in clients and claude is None:
+        if clients == ["claude"]:
             raise ToCodeError(
                 "the `claude` CLI was not found; run the command from `tocode mcp --config`"
             )
+        done.append("Claude Code: skipped, the `claude` CLI was not found")
+    if claude is not None:
         subprocess.run(
             [claude, "mcp", "remove", "--scope", "user", "tocode"],
             capture_output=True,
@@ -143,7 +165,55 @@ def install_clients(clients: list[str]) -> list[str]:
     if "codex" in clients:
         path = Path.home() / ".codex" / "config.toml"
         done.append(f"Codex: {_write_codex_config(path, command)} {path}")
+    for client in ("omc", "omp"):
+        if client in clients:
+            path = agent_mcp_path(client)
+            action = _write_agent_mcp_config(path, command)
+            done.append(f"{_AGENT_LABELS[client]}: {action} {path}")
     return done
+
+
+def agent_mcp_path(client: str) -> Path:
+    """Where omc or omp reads its MCP servers (``<agent dir>/mcp.json``)."""
+    variables, folder = _AGENT_DIRS[client]
+    for variable in variables:
+        value = os.environ.get(variable, "").strip()
+        if value:
+            return Path(value).expanduser() / "mcp.json"
+    return Path.home() / folder / "agent" / "mcp.json"
+
+
+def _write_agent_mcp_config(path: Path, command: list[str]) -> str:
+    """Add or update the ``tocode`` server in an omc/omp ``mcp.json``.
+
+    Other servers and keys are kept, and so are extra keys of an existing
+    ``tocode`` entry (``env``, ``timeout``, ...).
+    """
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        data = {"$schema": _MCP_SCHEMA}
+    except (OSError, ValueError) as exc:
+        raise ToCodeError(
+            f"cannot read {path} ({exc}); fix it, or add the server by hand "
+            "(see `tocode mcp --config`)"
+        ) from exc
+    servers = data.get("mcpServers") if isinstance(data, dict) else None
+    if servers is None and isinstance(data, dict):
+        servers = data["mcpServers"] = {}
+    if not isinstance(servers, dict):
+        raise ToCodeError(
+            f"{path} has no `mcpServers` object; add the server by hand "
+            "(see `tocode mcp --config`)"
+        )
+    entry = servers.get("tocode")
+    action = "updated `tocode` in" if isinstance(entry, dict) else "added `tocode` to"
+    entry = dict(entry) if isinstance(entry, dict) else {}
+    entry.update({"type": "stdio", "command": command[0], "args": command[1:]})
+    servers["tocode"] = entry
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_text_atomic(path, json.dumps(data, indent=2) + "\n")
+    return action
 
 
 def _write_codex_config(path: Path, command: list[str]) -> str:

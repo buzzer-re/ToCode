@@ -25,6 +25,15 @@ def clean_path_component(value: str) -> str:
     return "".join(parts).strip("_") or "unnamed"
 
 
+def clean_folder_component(value: str) -> str:
+    """A folder name kept close to the original: dots and dashes survive, so
+    ``github.com`` or ``yaml.v3`` stay as written (never ``.``/``..``)."""
+    cleaned = re.sub(r"[^0-9A-Za-z_.-]+", "_", value).strip("._")
+    if not cleaned or len(cleaned) > MAX_NAME_COMPONENT:
+        return bounded_path_component(value)
+    return cleaned
+
+
 # Filesystems cap a name at 255 bytes; leave room for prefixes and suffixes
 # such as "<address>_" and ".json.<random>.tmp".
 MAX_NAME_COMPONENT = 120

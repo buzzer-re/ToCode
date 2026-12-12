@@ -26,6 +26,7 @@ This repository contains ToCode, a Python-only binary exporter. ToCode takes one
 - `src/tocode/folder.py`: folder export orchestration (plan, job keys and resume state in `.tocode-folder/`, isolated processes per binary run in parallel by `NativeRunner`, the overall bar plus one row per running binary); `folder_links.py`: joins link facts to the exports (`mappings.json`, per-file enrichment); `folder_annotate.py`: line-stable `tocode-link:` source comments; `folder_docs.py`: master `AGENTS.md`/JSON.
 - `src/tocode/exporter.py`: project writer, function rendering, worker-session rendering, generated export `AGENTS.md`.
 - `src/tocode/metadata.py`: JSON metadata and triage documents.
+- `src/tocode/golang.py`: Go `pclntab` decoder (function names, packages, source files) used to lay Go programs out by package.
 - `src/tocode/cluster.py`: call-graph clustering.
 - `src/tocode/parallel.py`: worker-count selection.
 - `src/tocode/schema.py`: dataclasses shared across the exporter.
@@ -72,6 +73,14 @@ When `--tree` is passed, the export also contains:
 
 - `src/tree/**/*.c`
 - `function-index-tree.json`
+
+Go programs (detected by the runtime function table, `pclntab`, which `golang.py` decodes from the binary for Go 1.2 to current, any backend) lay `src/raw` out by package instead of by cluster:
+
+- `src/raw/<package import path>/<source file stem>.c` (`.asm`, `.summary` alongside; split as `<stem>_<n>` over 50 functions)
+- `src/raw/native/**` for functions outside Go packages (cgo, C runtime, functions the table does not list)
+- `functions.json` rows carry `go_name` and `go_package`; `decl_file`/`decl_line` come from the table when debug info gives none
+
+The table is mapped onto the backend's function starts, so renames in the database keep their folders. IDA databases are read through `IdaSession.database_bytes`, so a `.i64` without its input file works too.
 
 APK input (`.apk`, `.apks`, `.xapk`) uses the ASC backend and writes instead:
 

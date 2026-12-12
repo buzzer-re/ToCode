@@ -28,6 +28,8 @@ sample_decompiler/
   src/raw/<Assembly>/<Namespace>/**/*.il   # Only for .NET files: IL with RVA + raw bytecode per instruction
   src/raw/<Assembly>/Properties/*  # Only for .NET files: AssemblyInfo.cs and the Manifest.il
   src/raw/<Assembly>/*.csproj      # Only for .NET files: recovered project file
+  src/raw/<Go package>/*.c         # Only for Go programs: folders follow package import paths, files the original .go files
+  src/raw/native/**                # Only for Go programs: code outside Go packages (cgo, C runtime)
   include/*.h
   include/*.types.h
   data/*.bin
@@ -68,6 +70,7 @@ sample_decompiler/
 | Path | Description |
 | --- | --- |
 | `src/raw` | Decompiled C-like output, assembly, and summaries. Grouped by call-graph cluster, or by the original source file/directory when the binary has debug info (DWARF). |
+| `src/raw/<Go package>/<file>.c` | **Only for Go programs.** Functions grouped by Go package and original source file, read from the binary's own function table (pclntab, present even in stripped binaries, Go 1.2 to current): `src/raw/main/main.c`, `src/raw/net/http/server.c`, `src/raw/github.com/<owner>/<repo>/<file>.c`. Works with every backend, including IDA databases whose Go names are flattened (`main_main`); `functions.json` adds each function's Go name (`go_name`) and package (`go_package`). Code outside Go packages goes to `src/raw/native/`. |
 | `src/raw/<package>/**/*.java` | **Only for APK files.** Decompiled Java (ASC + androguard DAD), one file per class, folders follow Java packages; inner classes are `Outer$Inner.java`. No clustering, no `.summary` files. |
 | `include` | Generated headers, including `*.types.h` with the structs/enums/typedefs recovered from the binary. Not written for APK files. |
 | `data` | Raw section dumps and variable metadata. |
@@ -172,10 +175,16 @@ Interrupted exports save progress automatically. Rerun the same command to resum
 `tocode mcp` keeps the decompiler open so an agent can query it, record what it learns (names, types, structs, comments, or scripts run in the database), and `sync` the export: changed functions and the code that uses them are re-rendered, and only those files change. It works on .NET exports too: renames are kept as an edit log, and the renamed assemblies are written to `patched/`.
 
 ```bash
-tocode mcp --install claude          # or --install codex, or --config for other MCP clients
+tocode mcp --install claude          # or --install codex | omc | omp | all, or --config for other MCP clients
 tocode skill install                 # teach Claude Code and Codex the ToCode workflow
 tocode sync program_decompiler/      # after editing the database in IDA or Binary Ninja
 ```
+
+`--install omc` and `--install omp` add the `tocode` server to `~/.omc/agent/mcp.json` and `~/.omp/agent/mcp.json` ([oh-my-pi](https://github.com/can1357/oh-my-pi)), keeping your other servers; `OMC_CODING_AGENT_DIR` and `PI_CODING_AGENT_DIR` move those folders. `--install all` registers every client (Claude Code is skipped when its CLI is not installed).
+
+### Go programs
+
+ToCode reads the function table every Go binary carries (stripped or not) and lays the export out like the original source tree: one folder per package import path, one file per `.go` file (`src/raw/main/main.c`, `src/raw/github.com/spf13/cobra/command.c`). This works with every backend, including IDA databases, where Go names are flattened to `main_main`: `functions.json` gives back each function's real Go name and package. Nothing to enable: Go programs are detected automatically.
 
 ### .NET assemblies
 

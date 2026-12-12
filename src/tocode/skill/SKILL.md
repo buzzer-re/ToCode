@@ -42,6 +42,7 @@ If the `tocode` MCP tools are not available, register the server once:
 ```bash
 claude mcp add --scope user tocode -- tocode mcp     # Claude Code
 tocode mcp --install codex                           # Codex (~/.codex/config.toml)
+tocode mcp --install omc                             # omc (~/.omc/agent/mcp.json); omp: --install omp
 tocode mcp --config                                  # snippets for other clients
 ```
 

@@ -83,9 +83,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--install",
-        choices=("claude", "codex", "all"),
+        choices=("claude", "codex", "omc", "omp", "all"),
         default=None,
-        help="Register this server with Claude Code (claude mcp add) and/or Codex (~/.codex/config.toml), then exit.",
+        help="Register this server with Claude Code (claude mcp add), Codex "
+        "(~/.codex/config.toml), omc (~/.omc/agent/mcp.json) or omp "
+        "(~/.omp/agent/mcp.json); all: every one of them. Then exit.",
     )
     parser.add_argument(
         "--call-timeout",
@@ -112,12 +114,12 @@ def protect_stdout() -> BinaryIO:
 def main(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
     if args.config or args.install:
-        from .setup import config_text, install_clients
+        from .setup import MCP_CLIENTS, config_text, install_clients
 
         if args.config:
             print(config_text())
             return 0
-        clients = ["claude", "codex"] if args.install == "all" else [args.install]
+        clients = list(MCP_CLIENTS) if args.install == "all" else [args.install]
         try:
             for line in install_clients(clients):
                 print(line)
