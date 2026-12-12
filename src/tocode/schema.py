@@ -198,6 +198,22 @@ class BinaryFacts:
 
 
 @dataclass(slots=True)
+class GoFunction:
+    """A function as the Go runtime's table (pclntab) records it."""
+
+    name: str  # e.g. net/http.(*Server).Serve
+    package: str | None  # import path, None for compiler-generated symbols
+    file: str | None  # source file at the function entry
+    line: int | None
+
+
+@dataclass(slots=True)
+class GoInfo:
+    version: str  # pclntab layout: 1.2, 1.16, 1.18 or 1.20 (and later)
+    functions: dict[int, GoFunction]  # function start -> record
+
+
+@dataclass(slots=True)
 class ProgramAnalysis:
     binary: BinaryFacts
     segments: list[Segment]
@@ -214,6 +230,8 @@ class ProgramAnalysis:
     roots: list[int]
     thunks: set[int]
     types: list[TypeDef] = field(default_factory=list)
+    # Set for Go programs: the runtime's function table, by function start.
+    go: GoInfo | None = None
     # Data address -> list of (referencing instruction address, is_write), taken
     # directly from the decompiler's cross-reference database during analysis.
     data_xrefs: dict[int, list[tuple[int, bool]]] = field(default_factory=dict)

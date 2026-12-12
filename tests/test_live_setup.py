@@ -77,6 +77,83 @@ def test_mcp_config_prints_every_client(capsys) -> None:
     assert "claude mcp add --scope user tocode --" in out
     assert "[mcp_servers.tocode]" in out
     assert '"mcpServers"' in out
+    assert "omc (" in out and "omp (" in out and '"type": "stdio"' in out
+
+
+def test_omc_and_omp_configs_keep_other_servers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("OMC_CODING_AGENT_DIR", raising=False)
+    monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
+    monkeypatch.setattr(setup, "server_command", lambda: ["/bin/tocode", "mcp"])
+    omc = tmp_path / ".omc" / "agent" / "mcp.json"
+    omc.parent.mkdir(parents=True)
+    omc.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "other": {"type": "http", "url": "http://localhost:1/mcp"},
+                    "tocode": {"command": "/old/tocode", "args": [], "env": {"A": "1"}},
+                }
+            }
+        )
+    )
+
+    assert cli.main(["mcp", "--install", "omc"]) == 0
+    assert cli.main(["mcp", "--install", "omp"]) == 0
+    out = capsys.readouterr().out
+    assert f"omc: updated `tocode` in {omc}" in out
+
+    servers = json.loads(omc.read_text())["mcpServers"]
+    assert servers["other"] == {"type": "http", "url": "http://localhost:1/mcp"}
+    # The command is replaced; what the user added to the entry stays.
+    assert servers["tocode"] == {
+        "type": "stdio",
+        "command": "/bin/tocode",
+        "args": ["mcp"],
+        "env": {"A": "1"},
+    }
+    # omp had no file yet: it is created with only this server.
+    omp = json.loads((tmp_path / ".omp" / "agent" / "mcp.json").read_text())
+    assert omp["mcpServers"] == {
+        "tocode": {"type": "stdio", "command": "/bin/tocode", "args": ["mcp"]}
+    }
+
+    # The agent-dir variables move the files; omc also follows omp's.
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi"))
+    assert setup.agent_mcp_path("omp") == tmp_path / "pi" / "mcp.json"
+    assert setup.agent_mcp_path("omc") == tmp_path / "pi" / "mcp.json"
+    monkeypatch.setenv("OMC_CODING_AGENT_DIR", str(tmp_path / "omc-dir"))
+    assert setup.agent_mcp_path("omc") == tmp_path / "omc-dir" / "mcp.json"
+
+
+def test_broken_agent_config_is_left_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setenv("OMC_CODING_AGENT_DIR", str(tmp_path))
+    (tmp_path / "mcp.json").write_text("{not json")
+    assert cli.main(["mcp", "--install", "omc"]) == 1
+    assert "cannot read" in capsys.readouterr().err
+    assert (tmp_path / "mcp.json").read_text() == "{not json"
+
+
+def test_install_all_skips_a_missing_claude_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("OMC_CODING_AGENT_DIR", raising=False)
+    monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
+    monkeypatch.setattr(setup.shutil, "which", lambda _name: None)
+    done = setup.install_clients(list(setup.MCP_CLIENTS))
+    assert done[0].startswith("Claude Code: skipped")
+    assert [line.split(":")[0] for line in done[1:]] == [
+        "Codex",
+        "omc",
+        "omp (oh-my-pi)",
+    ]
+    assert (tmp_path / ".codex" / "config.toml").is_file()
+    assert (tmp_path / ".omp" / "agent" / "mcp.json").is_file()
 
 
 def test_sync_command_updates_an_export(export: Path, capsys) -> None:

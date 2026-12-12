@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 import time
 from typing import Any
@@ -9,12 +10,14 @@ from .backends.base import (
     DecompilerSession,
     choose_backend,
     is_binja_database,
+    is_ida_database,
     probe_binja_headless,
 )
 from .errors import BackendError
 from .backends.ida import IdaSession
 from .backends.r2 import R2Session
 from .cluster import describe_imports
+from .golang import read_go_info
 from .progress import Progress
 from .schema import (
     BinaryFacts,
@@ -77,7 +80,7 @@ class BinaryAnalyzer:
             or f"{self.session.backend_label} auto-analysis"
         )
         self.progress.log(f"Analyzing with {label}")
-        with self.progress.bar(total=17, desc="analyze", unit="step") as bar:
+        with self.progress.bar(total=18, desc="analyze", unit="step") as bar:
             self.session.analyze()
             bar.update(1)
             info = self.session.info()
@@ -112,6 +115,14 @@ class BinaryAnalyzer:
             bar.update(1)
             types = self._types()
             bar.update(1)
+            binary = self._binary_facts(info, entries)
+            go = read_go_info(
+                segments,
+                routines,
+                self._section_reader(binary.path),
+                (entry.value for entry in strings),
+            )
+            bar.update(1)
             self.session.ensure_decompiler()
             bar.update(1)
 
@@ -124,9 +135,15 @@ class BinaryAnalyzer:
         for address, sources in callers.items():
             if address in routines:
                 routines[address].indegree = len(sources)
+        if go is not None:
+            for address, record in go.functions.items():
+                routine = routines.get(address)
+                if routine is not None and not routine.source_file and record.file:
+                    routine.source_file = record.file
+                    routine.source_line = record.line
 
         analysis = ProgramAnalysis(
-            binary=self._binary_facts(info, entries),
+            binary=binary,
             segments=segments,
             routines=routines,
             imports=imports,
@@ -142,6 +159,7 @@ class BinaryAnalyzer:
             thunks=thunks,
             data_xrefs=data_xrefs,
             types=types,
+            go=go,
         )
         self.analysis = analysis
         self.analysis_seconds = time.monotonic() - started
@@ -150,6 +168,27 @@ class BinaryAnalyzer:
             f"sections={len(segments)} time={self.analysis_seconds:.2f}s"
         )
         return analysis
+
+    def _section_reader(self, path: Path) -> Callable[[Segment], bytes | None]:
+        """Read a section from the backend's view, else from the input file."""
+        view = getattr(self.session, "read_bytes", None) or getattr(
+            self.session, "database_bytes", None
+        )
+
+        def read(segment: Segment) -> bytes | None:
+            if callable(view):
+                data = view(segment.vaddr, segment.size)
+                return bytes(data) if data else None
+            if is_ida_database(path) or is_binja_database(path):
+                return None
+            try:
+                with path.open("rb") as handle:
+                    handle.seek(segment.paddr)
+                    return handle.read(segment.size)
+            except OSError:
+                return None
+
+        return read
 
     def disasm(self, address: int) -> str:
         return self.session.disasm(address)

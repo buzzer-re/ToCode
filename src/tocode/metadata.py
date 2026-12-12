@@ -137,6 +137,7 @@ def functions_json(
         tree_range = tree_map.get(address)
         callees = analysis.callees.get(address, [])
         callers = analysis.callers.get(address, [])
+        go_record = analysis.go.functions.get(address) if analysis.go else None
         rows.append(
             {
                 "address": f"0x{address:x}",
@@ -186,6 +187,11 @@ def functions_json(
                 "asm_file": str(raw_range.asm_file) if raw_range else None,
                 "asm_line_start": raw_range.asm_line_start if raw_range else None,
                 "asm_line_end": raw_range.asm_line_end if raw_range else None,
+                **(
+                    {"go_name": go_record.name, "go_package": go_record.package}
+                    if go_record is not None
+                    else {}
+                ),
             }
         )
     return {"functions": rows}

@@ -973,6 +973,14 @@ class IdaSession:
                 return contents.decode("utf-8", errors="replace")
             return str(contents)
 
+    def database_bytes(self, address: int, size: int) -> bytes | None:
+        """Bytes as loaded in the database (the input file may be absent)."""
+        try:
+            data = self._ida_bytes.get_bytes(int(address), int(size))
+        except Exception:  # noqa: BLE001
+            return None
+        return bytes(data) if data else None
+
     def _input_path(self) -> Path:
         if self._ida_nalt is None:
             return self.binary

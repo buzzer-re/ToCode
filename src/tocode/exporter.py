@@ -47,6 +47,7 @@ from .naming import (
     build_name_book,
     c_file_name,
     clean_c_identifier,
+    clean_folder_component,
     clean_path_component,
     default_output_name,
     normalize_source,
@@ -67,6 +68,8 @@ from .schema import (
 
 MAX_FUNCTIONS_PER_FILE = 50
 FAST_CLUSTER_FUNCTIONS = 500
+# Go programs: where code that is not in a Go package goes (cgo, C runtime).
+GO_NATIVE_FOLDER = "native"
 TINY_CLUSTER_FUNCTIONS = 2
 TINY_CLUSTER_BYTES = 0x80
 MERGED_CLUSTER_FUNCTIONS = 12
@@ -3094,16 +3097,40 @@ def build_export_agents(
             ),
             "- `function-index-tree.json`: exact scanner-source line mappings for each exported function.",
         )
+    if analysis.go is not None:
+        at = lines.index("## Working Style")
+        lines[at:at] = [
+            "## Go Program",
+            "",
+            f"This is a Go program (runtime function table, Go {analysis.go.version}+ layout). "
+            "Its functions are laid out like the original source tree: "
+            "`src/raw/<package import path>/<source file>.c` (for example "
+            "`src/raw/main/main.c`, `src/raw/net/http/server.c`, "
+            "`src/raw/github.com/<owner>/<repo>/...`); files over 50 functions are split "
+            "into `<file>_0.c`, `<file>_1.c`, ... Code outside Go packages (cgo, the C "
+            "runtime, functions the table does not list) is under `src/raw/native/`.",
+            "- The program's own code is usually `main` and the module's import path; "
+            "standard library packages (`runtime`, `fmt`, `net/...`, `internal/...`) are "
+            "rarely worth reading first.",
+            "- `functions.json` gives each function's Go name (`go_name`, e.g. "
+            "`net/http.(*Server).Serve`) and package (`go_package`); `decl_file` and "
+            "`decl_line` give its original source file and line.",
+            "",
+        ]
     return "\n".join(lines)
 
 
 def _build_clusters(
     analysis: ProgramAnalysis, analyzer: BinaryAnalyzer
 ) -> list[Cluster]:
+    # Go programs: one folder per package (import path), one file per original
+    # source file, from the runtime's function table; everything else (cgo,
+    # C runtime, functions the table does not know) goes under native/.
+    go_clusters, claimed = _go_package_clusters(analysis)
     # When debug info gives functions a real source file, mirror the original
     # source tree (folder + filename); everything without that info falls back
     # to the call-graph/segment clustering below.
-    source_clusters, remaining = _source_file_clusters(analysis)
+    source_clusters, remaining = _source_file_clusters(analysis, claimed)
     if len(remaining) >= FAST_CLUSTER_FUNCTIONS:
         clusters = _fast_clusters(analysis, remaining)
     else:
@@ -3122,24 +3149,79 @@ def _build_clusters(
             if routine is not None:
                 cluster.label = routine.name
             cluster.summary = analyzer.cluster_description_from_imports(cluster.members)
-    return (
+    rest = (
         source_clusters
         + _normalize_clusters(analysis, clusters)
-        + _support_clusters(analysis)
+        + _support_clusters(analysis, claimed)
     )
+    if go_clusters:
+        for cluster in rest:
+            cluster.folder = f"{GO_NATIVE_FOLDER}/{cluster.folder or ''}".rstrip("/")
+    return go_clusters + rest
+
+
+def _go_package_clusters(analysis: ProgramAnalysis) -> tuple[list[Cluster], set[int]]:
+    """Group a Go program's functions by package and original source file.
+
+    Returns the clusters and the addresses they hold (left out of the other
+    layouts). Functions the Go table names without a package (compiler
+    generated ``type:.eq.*`` and the like) are left to the other layouts.
+    """
+    go = analysis.go
+    if go is None:
+        return [], set()
+    by_file: dict[tuple[str, str], list[int]] = {}
+    for address, routine in analysis.routines.items():
+        record = go.functions.get(address)
+        if routine.imported or record is None or record.package is None:
+            continue
+        file_name = (record.file or "").replace("\\", "/").rsplit("/", 1)[-1]
+        by_file.setdefault((record.package, file_name), []).append(address)
+    stems: dict[tuple[str, str], int] = {}
+    for package, file_name in by_file:
+        key = (package, Path(file_name).stem)
+        stems[key] = stems.get(key, 0) + 1
+    clusters: list[Cluster] = []
+    for (package, file_name), members in sorted(by_file.items()):
+        members.sort()
+        stem = Path(file_name).stem
+        if not file_name:
+            base = package.rsplit("/", 1)[-1] + "_nofile"
+        elif stems[(package, stem)] > 1:  # e.g. arith.go next to arith.s
+            base = file_name.replace(".", "_")
+        else:
+            base = stem
+        many = len(members) > MAX_FUNCTIONS_PER_FILE
+        origin = f"{package}/{file_name}" if file_name else package
+        for index, chunk in enumerate(_chunks(members, MAX_FUNCTIONS_PER_FILE)):
+            clusters.append(
+                Cluster(
+                    root=chunk[0],
+                    label=origin,
+                    summary=f"Go package {package}"
+                    + (f", source file {file_name}" if file_name else ""),
+                    members=list(chunk),
+                    folder=package,
+                    file_base=f"{base}_{index}" if many else base,
+                )
+            )
+    return clusters, {address for members in by_file.values() for address in members}
 
 
 def _source_file_clusters(
-    analysis: ProgramAnalysis,
+    analysis: ProgramAnalysis, claimed: set[int]
 ) -> tuple[list[Cluster], set[int]]:
     """Group app routines by their DWARF/debug source file.
 
     Returns the source-grouped clusters and the set of addresses that had no
-    source info (handled by the normal clustering path).
+    source info (handled by the normal clustering path). ``claimed`` routines
+    already have a place (Go packages) and are skipped.
     """
     by_file: dict[str, list[int]] = {}
     remaining: set[int] = set()
     for routine in analysis.app_routines():
+        if routine.address in claimed:
+            continue
         source_file = routine.source_file
         if not source_file:
             remaining.add(routine.address)
@@ -3230,9 +3312,11 @@ def _fast_clusters(
     return clusters
 
 
-def _support_clusters(analysis: ProgramAnalysis) -> list[Cluster]:
+def _support_clusters(analysis: ProgramAnalysis, claimed: set[int]) -> list[Cluster]:
     grouped: dict[tuple[str, str], list[int]] = {}
     for routine in analysis.support_routines():
+        if routine.address in claimed:
+            continue
         folder = clean_path_component(routine.code_kind or "support")
         segment = clean_path_component(routine.segment or "misc")
         grouped.setdefault((folder, segment), []).append(routine.address)
@@ -3446,14 +3530,15 @@ def _root_dir(binary: Path, out_dir: Path | None) -> Path:
 
 
 def _cluster_path(root: Path, cluster: Cluster, file_name: str) -> Path:
-    # A source-grouped cluster's folder may be a nested path (e.g. "net/ssl");
-    # preserve the directory structure instead of collapsing it. Non-source
-    # clusters use a single component ("app", "support", ...) as before.
+    # A source-grouped cluster's folder may be a nested path (e.g. "net/ssl",
+    # or a Go import path such as "github.com/spf13/cobra"); preserve the
+    # directory structure instead of collapsing it. Non-source clusters use a
+    # single component ("app", "support", ...) as before.
     folder = cluster.folder if cluster.folder is not None else "app"
     target = root
     for part in folder.replace("\\", "/").split("/"):
         if part and part != ".":
-            target = target / clean_path_component(part)
+            target = target / clean_folder_component(part)
     return target / file_name
 
 
