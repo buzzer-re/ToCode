@@ -31,6 +31,12 @@ DEFAULT_CALL_TIMEOUT = 300.0
 DEFAULT_OPEN_TIMEOUT = 6 * 3600.0
 CLOSE_TIMEOUT = 600.0
 REAPER_SECONDS = 30.0
+NOT_EXPORTED_HINT = (
+    "Ready: every query and edit tool works now, decompiling functions on demand. "
+    "Nothing was exported. Call `decompile_binary` only if you need the whole "
+    "program as source files on disk; it decompiles every function and can take "
+    "a long time."
+)
 
 
 class SessionError(ToCodeError):
@@ -91,7 +97,9 @@ class SessionManager:
         *,
         database: str | None = None,
         backend: str | None = None,
+        export: bool = False,
     ) -> dict[str, Any]:
+        """Open a session. Nothing is decompiled up front unless ``export``."""
         resolved = targets_module.resolve(
             Path(path),
             database=Path(database) if database else None,
@@ -104,7 +112,27 @@ class SessionManager:
             return resolved.describe()
         handle = self._adopt(resolved)
         self._ensure_worker(handle)
-        return dict(handle.info)
+        if handle.target.export_dir is not None:
+            return dict(handle.info)
+        if export:
+            exported = self.decompile_binary(handle.target.name)
+            return {**handle.info, "decompiled": exported}
+        return {**handle.info, "hint": NOT_EXPORTED_HINT}
+
+    def decompile_binary(
+        self, session: str, *, out_dir: str | None = None
+    ) -> dict[str, Any]:
+        """Decompile the whole program into an export the session then follows."""
+        handle = self.handle(session)
+        result = self.call(
+            handle.target.name, "decompile_binary", {"out_dir": out_dir}, timeout=0
+        )
+        # The worker did this to its own copy; a reopened one starts from ours.
+        handle.target.attach_export(Path(result["export_dir"]))
+        described = handle.target.describe()
+        for key in ("opened", "database", "export_dir"):
+            handle.info[key] = described[key]
+        return result
 
     def _adopt(self, target: Target) -> Handle:
         with self._lock:
@@ -378,6 +406,7 @@ class SessionManager:
                     {
                         **h.target.describe(),
                         "alive": h.alive,
+                        "busy": h.busy,
                         "idle_seconds": round(time.monotonic() - h.last_used),
                     }
                     for h in self.handles.values()

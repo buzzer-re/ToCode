@@ -9,11 +9,12 @@ List tools page with `offset`/`limit` and return `total` and `next_offset`.
 
 ### `open`
 
-Open a binary or database and keep it alive for the other tools. `path` is an export folder (made by `tocode <binary>`), a folder export, a binary, or a database (.i64/.idb/.bndb). By default an export's own database is used; pass `database` to edit another one. Returns the session id (a folder returns its binaries; address them as `session`=<relative path>).
+Open a binary or database and keep it alive for the other tools. `path` is a binary, a database (.i64/.idb/.bndb), an export folder (made by `tocode <binary>` or `decompile_binary`), or a folder export. Opening is lazy: it waits for the backend's analysis (seconds for most binaries, minutes for very large ones, quick once cached) but decompiles nothing and writes no export. Every query and edit tool then works right away; `decompile` decompiles one function when you ask for it. No export is needed for reverse engineering. By default an export's own database is used; pass `database` to edit another one. Returns the session id (a folder returns its binaries; address them as `session`=<relative path>).
 
-- `path` (required): string. Export folder, folder export, binary, or database
+- `path` (required): string. Binary, database, export folder, or folder export
 - `database`: string. Database to open instead of the export's own copy
 - `backend`: `auto` | `ida` | `binja` | `r2` | `angr`. Backend for a plain binary (databases pick their own)
+- `export`: boolean. Leave false (the default) to start working at once. True also runs `decompile_binary` before returning: it decompiles EVERY function to disk and can take minutes to hours. Ignored when the binary already has an export
 
 ### `sessions`
 
@@ -212,11 +213,17 @@ Update the export on disk from the database: new functions are added next to the
 - `mode`: `auto` | `full`
 - `addresses`: array
 
-### `export`
+### `decompile_binary`
 
-Write a ToCode export for a session opened on a plain binary (default folder: <binary>_decompiler next to it).
+SLOW: decompile the ENTIRE binary and write it to disk as a ToCode export (src/raw/**/*.c with assembly and summaries, functions.json, triage.json, strings, types, headers, and a copy of the database). You rarely need this to answer a question: after `open`, `decompile` gives you any single function in moments, and `functions`, `xrefs`, `strings`, `imports`, and `search` cover the whole program without it. Call it when you want the whole program as files: to grep and read all of the code, to recover complete source, or because the user asked for an export.
 
-- `out_dir`: string
+Cost: time grows with the number of functions (see `functions` in `info`). Roughly: seconds to a minute for hundreds, minutes for thousands, and possibly hours for tens of thousands (browsers, kernels, large Go or Rust programs), plus disk space for the sources and the database copy. For a large binary, tell the user before you start.
+
+The call returns only when everything is written, and there is no time limit. Until then other calls to this session wait; other sessions keep working. If your client stops waiting, the work continues: do not start it again, check `sessions` instead (`busy` while it runs, `export_dir` set when it is done).
+
+Names, types, and comments you already set are included. Afterwards the session belongs to the export: edits are saved in its database, and `sync` updates only the files that changed. A session that already has an export does not need this; use `sync`.
+
+- `out_dir`: string. Folder to write; a relative path is relative to the binary's folder (default: <binary>_decompiler next to the binary)
 
 ## Script
 

@@ -753,6 +753,16 @@ class LiveSession:
         self.eval_namespace = namespace
         return namespace
 
+    def reattach(self) -> None:
+        """The backend reopened its database: watch the new one for changes, and
+        point the scripts' `db`, `bv`, `analysis`, ... at it (their own names stay)."""
+        from . import hooks
+
+        self._hooks = hooks.install(self)
+        kept, self.eval_namespace = self.eval_namespace, None
+        if kept is not None:
+            self.eval_namespace = {**kept, **self._namespace()}
+
     def op_eval(self, args: dict[str, Any]) -> dict[str, Any]:
         if not self.allow_eval:
             raise OpError("eval is disabled for this server (--no-eval / --read-only)")

@@ -12,13 +12,15 @@ same small x86-64 ELF-like program, whatever file is loaded. Environment:
 - ``FAKE_BINJA_ANALYSIS_SECONDS``: how long analysis takes (ten progress steps;
   ``abort_analysis`` ends it early).
 
-A database written by ``create_database`` is the magic line plus the original
-file name; loading any other ``.bndb`` fails like a corrupt database.
+A database written by ``create_database`` is the magic line, the original file
+name, and the function names; loading any other ``.bndb`` fails like a corrupt
+database.
 """
 
 from __future__ import annotations
 
 import enum
+import json
 import os
 import re
 from pathlib import Path
@@ -288,7 +290,8 @@ class _IntType:
 
 
 class FileMetadata:
-    def __init__(self, filename: str, original: str) -> None:
+    def __init__(self, view, filename: str, original: str) -> None:
+        self._view = view
         self.filename = filename
         self.original_filename = original
         self.closed = False
@@ -299,15 +302,13 @@ class FileMetadata:
     def save_auto_snapshot(self, progress_func=None, settings=None) -> bool:
         """Saves into the .bndb the view was opened from."""
         _note(f"save_auto_snapshot {Path(self.filename).name}")
-        Path(self.filename).write_text(
-            _MAGIC + self.original_filename, encoding="utf-8"
-        )
+        Path(self.filename).write_text(self._view._dump(), encoding="utf-8")
         return True
 
 
 class BinaryView:
     def __init__(self, filename: str, original: str) -> None:
-        self.file = FileMetadata(filename, original)
+        self.file = FileMetadata(self, filename, original)
         self.arch = SimpleNamespace(name="x86_64")
         self.address_size = 8
         self.platform = SimpleNamespace(name="linux-x86_64")
@@ -562,14 +563,17 @@ class BinaryView:
         _note("abort_analysis")
         self._aborted.set()
 
+    def _dump(self) -> str:
+        names = {hex(func.start): func.name for func in self.functions}
+        return f"{_MAGIC}{self.file.original_filename}\n{json.dumps(names)}"
+
     def create_database(self, filename: str, progress_func=None, settings=None) -> bool:
         self._check_open()
         _note(f"create_database {Path(filename).name}")
         if os.environ.get("FAKE_BINJA_SAVE") == "crash":
             os.kill(os.getpid(), signal.SIGSEGV)
-        Path(filename).write_text(
-            _MAGIC + self.file.original_filename, encoding="utf-8"
-        )
+        Path(filename).write_text(self._dump(), encoding="utf-8")
+        self.file.filename = str(filename)  # the view is backed by it from now on
         return True
 
     def read(self, addr: int, length: int) -> bytes:
@@ -624,6 +628,7 @@ class Symbol:
 def load(source, update_analysis: bool = True, progress_func=None, options=None):
     _check_license()
     path = Path(source)
+    names = ""
     if path.suffix == ".bndb":
         text = path.read_text(encoding="utf-8", errors="replace")
         if not text:
@@ -635,12 +640,15 @@ def load(source, update_analysis: bool = True, progress_func=None, options=None)
             return view
         if not text.startswith(_MAGIC):
             raise Exception(f"{path} is not a valid Binary Ninja database")
-        original = text[len(_MAGIC) :]
+        original, _, names = text[len(_MAGIC) :].partition("\n")
     else:
         path.stat()
         original = str(path)
     _note(f"load {path.name} update_analysis={update_analysis}")
     view = BinaryView(str(path), original)
+    for start, name in json.loads(names or "{}").items():
+        if (func := view._by_start.get(int(start, 16))) is not None:
+            func.name = name
     if update_analysis:
         view.update_analysis_and_wait()
     return view

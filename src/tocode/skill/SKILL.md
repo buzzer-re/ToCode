@@ -5,11 +5,24 @@ description: Reverse engineer compiled programs with ToCode. It exports a binary
 
 # ToCode
 
-ToCode turns a binary into a project you can read like source code, and keeps
-the decompiler session alive so you can improve it. You read files; the
-database is the source of truth; `sync` regenerates the files from it.
+ToCode keeps a decompiler session alive so you can query and improve it, and
+turns a binary into a project you can read like source code. The database is
+the source of truth; an export is files generated from it, and `sync`
+regenerates them.
 
-## 1. Get an export
+## 1. Start: live session or export
+
+**To start right away**, call `open` on the binary (or `.i64`/`.bndb`). It
+waits for the backend's analysis and nothing else: no function is decompiled
+until you ask for it. Every query and edit tool works, and `save` keeps your
+edits. This is enough for most questions.
+
+**To have the whole program as files** (to grep all of the code, or to recover
+complete source), make an export. This decompiles every function: under a
+minute for small programs, but minutes to hours for tens of thousands of
+functions. Check `functions` in `info` first, and tell the user before
+starting a long one. From a session call `decompile_binary` (or
+`open` with `export=true`); your earlier edits are included. From a shell:
 
 ```bash
 tocode ./program              # -> program_decompiler/ (default backend: IDA, then Binary Ninja, r2, angr)
@@ -46,24 +59,27 @@ tocode mcp --install omc                             # omc (~/.omc/agent/mcp.jso
 tocode mcp --config                                  # snippets for other clients
 ```
 
-Then `open` the export folder (or a folder export, a binary, a database). It
+Then `open` a binary, a database, an export folder, or a folder export. It
 returns a `session`; pass it to every other tool. With one session open you
 may omit it. For a folder export, address a binary as `session="bin/app"`.
 
-`open` uses the export's own database. Pass `database` to work on another
-`.i64`/`.bndb` instead.
+`open` uses the export's own database when there is one. Pass `database` to
+work on another `.i64`/`.bndb` instead.
 
 ## 3. The loop
 
-1. **Orient.** Read `AGENTS.md`, `triage.json`, and the C for entry points and
-   `main`. `strings`, `imports`, and `xrefs` tell you what code does what.
+1. **Orient.** `info` gives the entry points; `strings`, `imports`, and `xrefs`
+   tell you what code does what. With an export, also read `AGENTS.md`,
+   `triage.json`, and the C for entry points and `main`.
 2. **Query live.** `decompile`, `disassemble`, `function`, `xrefs`,
    `read_bytes`, `search`, `types`, `lookup` answer from the database now,
    including your edits.
 3. **Improve the database.** `rename`, `set_type`, `declare_types`,
    `rename_local`, `set_local_type`, `set_comment`, `define_function`.
    Each one names what it makes stale (`pending_sync`).
-4. **Sync.** Call `sync` after a batch of edits. It re-renders what changed
+4. **Sync** (only with an export; without one, `decompile` already shows your
+   edits and `save` keeps them). Call `sync` after a batch of edits. It
+   re-renders what changed
    (and callers of renamed or retyped functions, and every function using a
    changed type or global), rewrites only files whose content changed, updates
    the JSON and headers, and saves the database. The report lists what moved.
@@ -81,7 +97,7 @@ that already reflects what you learned.
 | Query | `info`, `functions`, `function`, `decompile`, `disassemble`, `xrefs`, `strings`, `imports`, `exports`, `sections`, `types`, `type`, `read_bytes`, `search`, `lookup`, `status` |
 | Edit | `rename`, `set_type`, `set_comment`, `declare_types`, `rename_local`, `set_local_type`, `define_function`, `undefine` |
 | Script | `eval` (Python in the database; `language="r2"` for r2 commands) |
-| Project | `sync`, `export` |
+| Project | `sync`, `decompile_binary` (slow: decompiles everything to disk) |
 
 Targets accept an address (`"0x401000"`) or a name; auto names such as
 `sub_401000`, `qword_20020`, `DAT_00403000` work too. Full arguments:

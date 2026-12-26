@@ -40,7 +40,7 @@ _CLUSTER_FILE_RX = re.compile(r"^cluster_([0-9a-f]{16})\.c$")
 
 def register(live: "LiveSession") -> None:
     live.ops["sync"] = lambda args: sync(live, args)
-    live.ops["export"] = lambda args: export(live, args)
+    live.ops["decompile_binary"] = lambda args: decompile_binary(live, args)
 
 
 # --------------------------------------------------------------------------
@@ -211,7 +211,10 @@ def sync(live: "LiveSession", args: dict[str, Any]) -> dict[str, Any]:
 
     root = live.target.export_dir
     if root is None:
-        raise OpError("this session has no export folder; call `export` first")
+        raise OpError(
+            "this session has no export folder to update; edits are already live "
+            "in the database. To write the program to disk, call `decompile_binary`"
+        )
     started = time.monotonic()
     mode = str(args.get("mode") or "auto")
     forced = {live.resolve(item) for item in args.get("addresses") or []}
@@ -733,11 +736,11 @@ def _forget_decompilations(live: "LiveSession") -> None:
 
 
 # --------------------------------------------------------------------------
-# Export (a session opened on a plain binary)
+# Full decompilation (a session opened without an export)
 # --------------------------------------------------------------------------
 
 
-def export(live: "LiveSession", args: dict[str, Any]) -> dict[str, Any]:
+def decompile_binary(live: "LiveSession", args: dict[str, Any]) -> dict[str, Any]:
     from ..exporter import export_binary
     from ..naming import default_output_name
 
@@ -748,24 +751,46 @@ def export(live: "LiveSession", args: dict[str, Any]) -> dict[str, Any]:
     out = Path(str(args.get("out_dir") or "")) if args.get("out_dir") else None
     if out is None:
         out = live.target.binary.parent / default_output_name(live.target.binary)
-    previous = os.environ.get("TOCODE_FUNCTION_TIMEOUT_SECONDS")
-    # Render in this process, against the live session (no worker copies).
-    os.environ["TOCODE_FUNCTION_TIMEOUT_SECONDS"] = "0"
+    started = time.monotonic()
+    # Bring in what the session changed before the export: scripts may have
+    # touched anything, and the export ships a copy of the saved database.
+    if live.unknown_changes:
+        _forget_decompilations(live)
+        live.refresh()
+    saved = not live._edited or bool(live.save().get("saved"))
     try:
-        summary = export_binary(
-            live.analyzer, out_dir=out, progress=live.progress, jobs=1
-        )
-    finally:
-        if previous is None:
-            os.environ.pop("TOCODE_FUNCTION_TIMEOUT_SECONDS", None)
+        if saved:
+            # Like the CLI: parallel workers on copies of the database, with a
+            # time limit per function. Decompiling here instead would leave the
+            # decompiler's guessed types in the live database, and the next
+            # sync would take them for edits to the whole program.
+            summary = export_binary(live.analyzer, out_dir=out, progress=live.progress)
         else:
-            os.environ["TOCODE_FUNCTION_TIMEOUT_SECONDS"] = previous
-    live.target.export_dir = summary.root_dir
+            # No saved database holds the edits: only this session can show them.
+            previous = os.environ.get("TOCODE_FUNCTION_TIMEOUT_SECONDS")
+            os.environ["TOCODE_FUNCTION_TIMEOUT_SECONDS"] = "0"
+            try:
+                summary = export_binary(
+                    live.analyzer, out_dir=out, progress=live.progress, jobs=1
+                )
+            finally:
+                if previous is None:
+                    os.environ.pop("TOCODE_FUNCTION_TIMEOUT_SECONDS", None)
+                else:
+                    os.environ["TOCODE_FUNCTION_TIMEOUT_SECONDS"] = previous
+    finally:
+        # The export closes the session's database while workers render.
+        live.analyzer.restore_parallel_resources()
+        live.reattach()
+    live.target.attach_export(summary.root_dir)
     live._locations = _reload_locations(summary.root_dir)
     live.dirty.clear()
+    live.unknown_changes = live.types_changed = live.globals_changed = False
+    live.functions_changed = False
     return {
         "export_dir": str(summary.root_dir),
         "functions": summary.function_count,
         "clusters": summary.cluster_count,
         "failures": len(summary.failed_functions),
+        "seconds": round(time.monotonic() - started, 2),
     }

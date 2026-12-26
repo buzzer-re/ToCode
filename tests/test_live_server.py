@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -118,10 +119,28 @@ def test_export_target_uses_the_exports_own_database(
     assert isinstance(chosen, targets.Target)
     assert chosen.open_path == other.resolve()  # the agent's choice wins
 
-    # A binary with its default export next to it gets that export attached.
-    by_binary = targets.resolve(tmp_path / "sample.elf")
+    # A binary with its default export next to it opens as that export.
+    binary = tmp_path / "sample.elf"
+    by_binary = targets.resolve(binary)
     assert isinstance(by_binary, targets.Target)
     assert by_binary.export_dir == export.resolve()
+    assert by_binary.open_path == target.database
+
+    # Another backend, or a binary rebuilt since, cannot use that database.
+    other_backend = targets.resolve(binary, backend="r2")
+    assert isinstance(other_backend, targets.Target)
+    assert other_backend.open_path == binary and other_backend.database is None
+    newer = (export / "sample.bndb").stat().st_mtime + 10
+    os.utime(binary, (newer, newer))
+    rebuilt = targets.resolve(binary)
+    assert isinstance(rebuilt, targets.Target)
+    assert rebuilt.open_path == binary and rebuilt.export_dir == export.resolve()
+
+    # An export without a database (r2, angr) still decides the backend.
+    (export / "sample.bndb").unlink()
+    undatabased = targets.resolve(binary)
+    assert isinstance(undatabased, targets.Target)
+    assert undatabased.open_path == binary and undatabased.backend == "binja"
 
 
 def test_unexported_folder_is_refused(tmp_path: Path) -> None:
@@ -206,6 +225,8 @@ def test_read_only_hides_edits_and_eval(export: Path, tmp_path: Path) -> None:
         assert "decompile" in names
         annotations = {tool["name"]: tool["annotations"] for tool in client.tools()}
         assert annotations["decompile"]["readOnlyHint"] is True
+        assert annotations["open"]["readOnlyHint"] is False  # export=true writes
+        assert annotations["decompile_binary"]["readOnlyHint"] is False
 
 
 def test_stdout_noise_never_reaches_the_protocol(export: Path, tmp_path: Path) -> None:
