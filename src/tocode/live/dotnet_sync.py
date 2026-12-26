@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 def register(live: "DotnetLiveSession") -> None:
     live.ops["sync"] = lambda args: sync(live, args)
-    live.ops["export"] = lambda args: export(live, args)
+    live.ops["decompile_binary"] = lambda args: decompile_binary(live, args)
 
 
 # --------------------------------------------------------------------------
@@ -102,7 +102,10 @@ def sync(live: "DotnetLiveSession", args: dict[str, Any]) -> dict[str, Any]:
 
     root = live.target.export_dir
     if root is None:
-        raise OpError("this session has no export folder; call `export` first")
+        raise OpError(
+            "this session has no export folder to update; edits are already live "
+            "in the edit log. To write the program to disk, call `decompile_binary`"
+        )
     started = time.monotonic()
     written_assemblies = live.reload()
     session = live.session
@@ -284,24 +287,26 @@ def _rel(root: Path, path: Any) -> str:
 
 
 # --------------------------------------------------------------------------
-# Export (a session opened on a plain assembly)
+# Full decompilation (a session opened without an export)
 # --------------------------------------------------------------------------
 
 
-def export(live: "DotnetLiveSession", args: dict[str, Any]) -> dict[str, Any]:
+def decompile_binary(live: "DotnetLiveSession", args: dict[str, Any]) -> dict[str, Any]:
     from ..dotnet import DotnetExportOptions, export_dotnet
 
     if live.target.export_dir is not None and not args.get("out_dir"):
         raise OpError(
             f"this session already has an export at {live.target.export_dir}; use `sync`"
         )
+    started = time.monotonic()
     out = Path(str(args["out_dir"])) if args.get("out_dir") else None
     summary = export_dotnet(
         live.target.open_path,
         options=DotnetExportOptions(out_dir=out, native=False),
         progress=live.progress,
     )
-    live.target.export_dir = summary.root_dir
+    live.target.attach_export(summary.root_dir)
+    live.edits.path = live.edit_log_path()  # the log moves into the export
     live._layout = None
     live._locations = None
     report: dict[str, Any] = {
@@ -312,4 +317,5 @@ def export(live: "DotnetLiveSession", args: dict[str, Any]) -> dict[str, Any]:
         # Edits made before the export: bring them in.
         live.edits.synced = 0
         report["sync"] = sync(live, {"mode": "full"})
+    report["seconds"] = round(time.monotonic() - started, 2)
     return report

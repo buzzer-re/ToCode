@@ -46,11 +46,14 @@ class Tool:
     run: Callable[[SessionManager, dict[str, Any], ToolCall], Any] | None = None
     timeout: float | None = None
     destructive: bool = False
+    writes: bool = False  # can write files although its group only reads
     text_field: str | None = None  # result field shown as plain text
 
     @property
     def read_only(self) -> bool:
-        return self.group in (QUERY, SESSIONS) and not self.destructive
+        return (
+            self.group in (QUERY, SESSIONS) and not self.destructive and not self.writes
+        )
 
     def schema(self) -> dict[str, Any]:
         properties = dict(self.properties)
@@ -79,6 +82,15 @@ def _open(manager: SessionManager, args: dict[str, Any], _call: ToolCall) -> Any
         str(args.get("path") or ""),
         database=args.get("database") or None,
         backend=args.get("backend") or None,
+        export=args.get("export") is True,
+    )
+
+
+def _decompile_binary(
+    manager: SessionManager, args: dict[str, Any], _call: ToolCall
+) -> Any:
+    return manager.decompile_binary(
+        str(args.get("session") or ""), out_dir=args.get("out_dir") or None
     )
 
 
@@ -98,16 +110,20 @@ def build_tools() -> list[Tool]:
         Tool(
             "open",
             "Open a binary or database and keep it alive for the other tools. `path` "
-            "is an export folder (made by `tocode <binary>`), a folder export, a "
-            "binary, or a database (.i64/.idb/.bndb). By default an export's own "
-            "database is used; pass `database` to edit another one. Returns the "
-            "session id (a folder returns its binaries; address them as "
-            "`session`=<relative path>).",
+            "is a binary, a database (.i64/.idb/.bndb), an export folder (made by "
+            "`tocode <binary>` or `decompile_binary`), or a folder export. Opening is "
+            "lazy: it waits for the backend's analysis (seconds for most binaries, "
+            "minutes for very large ones, quick once cached) but decompiles nothing "
+            "and writes no export. Every query and edit tool then works right away; "
+            "`decompile` decompiles one function when you ask for it. No export is "
+            "needed for reverse engineering. By default an export's own database is "
+            "used; pass `database` to edit another one. Returns the session id (a "
+            "folder returns its binaries; address them as `session`=<relative path>).",
             SESSIONS,
             {
                 "path": {
                     "type": "string",
-                    "description": "Export folder, folder export, binary, or database.",
+                    "description": "Binary, database, export folder, or folder export.",
                 },
                 "database": {
                     "type": "string",
@@ -118,10 +134,19 @@ def build_tools() -> list[Tool]:
                     "enum": ["auto", "ida", "binja", "r2", "angr"],
                     "description": "Backend for a plain binary (databases pick their own).",
                 },
+                "export": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Leave false (the default) to start working at once. "
+                    "True also runs `decompile_binary` before returning: it decompiles "
+                    "EVERY function to disk and can take minutes to hours. Ignored when "
+                    "the binary already has an export",
+                },
             },
             ["path"],
             run=_open,
             timeout=None,
+            writes=True,
         ),
         Tool("sessions", "List open sessions and folders.", SESSIONS, run=_sessions),
         Tool(
@@ -407,13 +432,41 @@ def build_tools() -> list[Tool]:
             timeout=0,  # no limit: a big binary can take a while
         ),
         Tool(
-            "export",
-            "Write a ToCode export for a session opened on a plain binary (default "
-            "folder: <binary>_decompiler next to it).",
+            "decompile_binary",
+            "SLOW: decompile the ENTIRE binary and write it to disk as a ToCode export "
+            "(src/raw/**/*.c with assembly and summaries, functions.json, "
+            "triage.json, strings, types, headers, and a copy of the database). "
+            "You rarely need this to answer a question: after `open`, `decompile` "
+            "gives you any single function in moments, and `functions`, `xrefs`, "
+            "`strings`, `imports`, and `search` cover the whole program without it. "
+            "Call it when you want the whole program as files: to grep and read all "
+            "of the code, to recover complete source, or because the user asked for "
+            "an export.\n\n"
+            "Cost: time grows with the number of functions (see `functions` in "
+            "`info`). Roughly: seconds to a minute for hundreds, minutes for "
+            "thousands, and possibly hours for tens of thousands (browsers, "
+            "kernels, large Go or Rust programs), plus disk space for the sources "
+            "and the database copy. For a large binary, tell the user before you "
+            "start.\n\n"
+            "The call returns only when everything is written, and there is no time "
+            "limit. Until then other calls to this session wait; other sessions keep "
+            "working. If your client stops waiting, the work continues: do not start "
+            "it again, check `sessions` instead (`busy` while it runs, `export_dir` "
+            "set when it is done).\n\n"
+            "Names, types, and comments you already set are included. Afterwards the "
+            "session belongs to the export: edits are saved in its database, and "
+            "`sync` updates only the files that changed. A session that already has "
+            "an export does not need this; use `sync`.",
             PROJECT,
-            {"out_dir": {"type": "string"}},
-            op="export",
-            timeout=0,
+            {
+                "session": SESSION,
+                "out_dir": {
+                    "type": "string",
+                    "description": "Folder to write; a relative path is relative to the "
+                    "binary's folder (default: <binary>_decompiler next to the binary)",
+                },
+            },
+            run=_decompile_binary,
         ),
         # -- eval -------------------------------------------------------------------
         Tool(
@@ -457,7 +510,7 @@ class ToolTable:
         self.manager = manager
         tools = build_tools() + list(extra or [])
         # Read-only hides everything that changes the database; sync and
-        # export stay (they only write the export folder from the database).
+        # decompile_binary stay (they only write the export folder from it).
         self.tools = {
             tool.name: tool
             for tool in tools

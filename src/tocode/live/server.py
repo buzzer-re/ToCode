@@ -20,17 +20,24 @@ from .sessions import (
 from .tools import ToolTable
 
 INSTRUCTIONS = """\
-ToCode keeps decompiler sessions (IDA, Binary Ninja, radare2, angr) open and \
-syncs them with a ToCode export: a source-like project on disk (src/raw/**/*.c, \
-functions.json, types.json, ...).
+ToCode keeps decompiler sessions (IDA, Binary Ninja, radare2, angr) open for \
+reverse engineering, and can write the whole program to disk as a ToCode export: \
+a source-like project (src/raw/**/*.c, functions.json, types.json, ...).
 
-Start with `open` on an export folder (or a folder export, a binary, a database) \
-and pass the returned `session` to the other tools. Read the export's files for \
-the big picture; use `decompile`, `function`, `xrefs`, `strings`, `types` for live \
-answers. Improve the database with `rename`, `set_type`, `declare_types`, \
-`set_comment`, `rename_local`, `set_local_type` (or `eval` for anything else), \
-then call `sync` so the export on disk shows the new names and types; `save` \
-writes the database. Addresses are hex strings like 0x401000; names work too."""
+Start with `open` on a binary, a database, an export folder, or a folder export, \
+and pass the returned `session` to the other tools. `open` is lazy: it exports \
+nothing, and you can work as soon as it returns. Use `functions`, `strings`, \
+`imports`, `xrefs` to find code and `decompile`, `function`, `types` to read it, \
+one function at a time. Improve the database with `rename`, `set_type`, \
+`declare_types`, `set_comment`, `rename_local`, `set_local_type` (or `eval` for \
+anything else); `save` writes it.
+
+`decompile_binary` decompiles EVERY function into an export. It can take minutes \
+to hours on a large binary, so call it only when you need all of the code as \
+files. Once a session has an export, read its files for the big picture and call \
+`sync` after edits so they show the new names and types.
+
+Addresses are hex strings like 0x401000; names work too."""
 
 
 def build_parser() -> argparse.ArgumentParser:

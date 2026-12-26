@@ -64,11 +64,16 @@ def save_database(live: "LiveSession") -> dict[str, Any]:
                 "reason": "this Binary Ninja cannot save databases headless; "
                 "edits last for this session only",
             }
-        if path is not None and path.suffix.lower() == ".bndb" and path.is_file():
+        backing = getattr(live.session, "_cache_db", None)
+        if path is not None and path == backing and path.is_file():
             ok = bool(bv.file.save_auto_snapshot())
         else:
+            # A snapshot goes to the file behind the view; any other database
+            # (an export's own copy) is written whole, and backs the view then.
             path = path or _default_bndb(live)
             ok = bool(bv.create_database(str(path)))
+            if ok:
+                live.session._cache_db = path
         if ok:
             live._edited = False
         return {"saved": ok, "database": str(path) if path else None}

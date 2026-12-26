@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from pathlib import Path
 import shutil
 
@@ -198,17 +197,107 @@ def test_sync_saves_the_database_after_edits(export: Path, tmp_path: Path) -> No
     assert "save_auto_snapshot sample.bndb" in log
 
 
-def test_export_tool_creates_a_project_for_a_plain_binary(
-    tmp_path: Path, export: Path
-) -> None:
+@pytest.fixture
+def plain_binary(tmp_path: Path, export: Path) -> Path:
+    """A binary nobody exported (`export` sets up the fake Binary Ninja)."""
     binary = tmp_path / "other.elf"
     binary.write_bytes(b"\x7fELF" + bytes(range(32)))
+    return binary
+
+
+def test_open_is_lazy_and_ready_for_queries_and_edits(
+    plain_binary: Path, tmp_path: Path
+) -> None:
+    out = tmp_path / "other_decompiler"
     with _client(tmp_path) as client:
-        session = client.call("open", path=str(binary), backend="binja")["session"]
-        with pytest.raises(ToolError, match="no export folder"):
-            client.call("sync", session=session)
-        made = client.call("export", session=session)
-        assert made["functions"] == 2
-        assert Path(made["export_dir"]).name == "other_decompiler"
-        assert client.call("sync", session=session)["rerendered"] == 0
-    assert os.path.isdir(tmp_path / "other_decompiler" / ".tocode" / "sync")
+        opened = client.call("open", path=str(plain_binary), backend="binja")
+        assert opened["export_dir"] is None and "decompile_binary" in opened["hint"]
+        assert "helper();" in client.call("decompile", target="main")["code"]
+        client.call("rename", target="helper", name="parse_line")
+        assert "parse_line();" in client.call("decompile", target="main")["code"]
+        with pytest.raises(ToolError, match="call `decompile_binary`"):
+            client.call("sync")
+        assert not out.exists()
+
+
+def test_decompile_binary_exports_the_edited_session(
+    plain_binary: Path, tmp_path: Path
+) -> None:
+    out = tmp_path / "other_decompiler"
+    log = tmp_path / "binja.log"
+    # With a time limit per function (the default), worker processes render.
+    with _client(tmp_path, env={"TOCODE_FUNCTION_TIMEOUT_SECONDS": "60"}) as client:
+        session = client.call("open", path=str(plain_binary), backend="binja")[
+            "session"
+        ]
+        client.call("rename", target="helper", name="parse_line")
+        # A change only a script made, that no edit tool recorded.
+        client.call(
+            "eval", code="kept = 7; bv.get_function_at(0x401000).name = 'start'"
+        )
+        made = client.call("decompile_binary")
+        assert made["functions"] == 2 and Path(made["export_dir"]) == out
+        text = _source_text(out)
+        assert "parse_line();" in text and "start(" in text and "helper" not in text
+        assert client.call("status")["unknown_changes"] is False
+        assert client.call("sync")["rerendered"] == 0
+        # Scripts keep their variables and see the reopened view.
+        script = "kept + len(bv.read(0x401000, 3))"
+        assert client.call("eval", code=script)["result"] == 10
+        with pytest.raises(ToolError, match="use `sync`"):
+            client.call("decompile_binary")
+
+        # The session is the export's now: it saves into the export's database...
+        database = out / "other.bndb"
+        client.call("rename", target="parse_line", name="read_line")
+        assert client.call("save")["database"] == str(database)
+        assert log.read_text().rstrip().endswith("create_database other.bndb")
+        client.call("rename", target="read_line", name="next_line")
+        client.call("save")
+        assert log.read_text().rstrip().endswith("save_auto_snapshot other.bndb")
+        # ... the binary and the export folder both mean this session ...
+        for path in (plain_binary, out):
+            again = client.call("open", path=str(path))
+            assert again["session"] == session and again["export_dir"] == str(out)
+        # ... and a worker that is started again still knows its export.
+        with pytest.raises(ToolError, match="worker died"):
+            client.call("eval", code="import os; os._exit(3)")
+        info = client.call("info")
+        assert info["opened"] == str(database) and info["export_dir"] == str(out)
+        client.call("sync")
+
+
+def test_decompile_binary_includes_edits_that_cannot_be_saved(
+    export: Path, tmp_path: Path
+) -> None:
+    database = tmp_path / "mine.bndb"
+    database.write_text((export / "sample.bndb").read_text())
+    env = {
+        "TOCODE_FUNCTION_TIMEOUT_SECONDS": "60",
+        "FAKE_BINJA_SAVE": "crash",
+        # Whether databases can be saved is remembered in the cache folder.
+        "TOCODE_BINJA_CACHE_DIR": str(tmp_path / "other-cache"),
+    }
+    with _client(tmp_path, env=env) as client:
+        client.call("open", path=str(database))
+        client.call("rename", target="helper", name="only_live")
+        assert client.call("save")["saved"] is False
+        client.call("decompile_binary")
+        assert "only_live();" in _source_text(tmp_path / "mine_decompiler")
+        assert client.call("function", target="only_live")["address"] == "0x401080"
+
+
+def test_open_with_export_decompiles_everything_once(
+    plain_binary: Path, tmp_path: Path
+) -> None:
+    out = tmp_path / "other_decompiler"
+    with _client(tmp_path) as client:
+        opened = client.call(
+            "open", path=str(plain_binary), backend="binja", export=True
+        )
+        assert opened["export_dir"] == str(out) and "hint" not in opened
+        assert opened["decompiled"]["functions"] == 2
+        assert (out / "functions.json").is_file()
+        again = client.call("open", path=str(plain_binary), export=True)
+        assert "decompiled" not in again  # it has an export already
+        assert client.call("sessions")["sessions"][0]["busy"] is False

@@ -7,8 +7,9 @@ A path is one of:
   another; without a database, the original binary with the export's backend;
 - a folder master (``.tocode-folder/``): every exported binary in it, each
   opened on demand as its own session;
-- a binary or a database: opened directly; its default export folder
-  (``<stem>_decompiler``) is attached when it exists.
+- a binary or a database: opened directly, exported or not. When its default
+  export folder (``<stem>_decompiler``) exists it is attached, and a binary
+  then opens through the export's own database (unless the binary is newer).
 """
 
 from __future__ import annotations
@@ -50,6 +51,17 @@ class Target:
             "folder": self.folder,
             "relpath": self.relpath,
         }
+
+    def attach_export(self, export_dir: Path) -> None:
+        """The session was just exported: from now on it is that export's session.
+
+        Edits go to the export's own database, and a reopened worker opens it.
+        """
+        attached = export_target(export_dir, database=self.database)
+        self.export_dir = attached.export_dir
+        self.open_path = attached.open_path
+        self.database = attached.database
+        self.backend = attached.backend
 
 
 @dataclass(slots=True)
@@ -205,6 +217,13 @@ def file_target(
         # Only attach the export made from this very file.
         if recorded.resolve() != path.resolve() and not is_database(path):
             export_dir = None  # type: ignore[assignment]
+        elif database is None and backend in (None, "auto", project.get("backend")):
+            # Sync compares with what this backend rendered; stay with it.
+            backend = project.get("backend")
+            own = own_database(export_dir, path, project)
+            # A binary rebuilt since the export needs a new analysis.
+            if own is not None and own.stat().st_mtime >= path.stat().st_mtime:
+                return export_target(export_dir, name=name)
     else:
         export_dir = None  # type: ignore[assignment]
     open_path = database or path

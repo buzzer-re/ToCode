@@ -108,7 +108,9 @@ class ToolError(RuntimeError):
 FAKE_DIR = Path(__file__).resolve().parent / "fake_binja"
 
 
-def fake_client(tmp_path: Path, *args: str) -> LiveClient:
+def fake_client(
+    tmp_path: Path, *args: str, env: dict[str, str] | None = None
+) -> LiveClient:
     """`tocode mcp` running against the on-disk fake Binary Ninja API."""
     return LiveClient(
         *args,
@@ -118,6 +120,7 @@ def fake_client(tmp_path: Path, *args: str) -> LiveClient:
             "TOCODE_BINJA_CACHE_DIR": str(tmp_path / "cache"),
             "FAKE_BINJA_LOG": str(tmp_path / "binja.log"),
             "TOCODE_FUNCTION_TIMEOUT_SECONDS": "0",
+            **(env or {}),
         },
     )
 

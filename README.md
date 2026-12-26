@@ -180,6 +180,8 @@ tocode skill install                 # teach Claude Code and Codex the ToCode wo
 tocode sync program_decompiler/      # after editing the database in IDA or Binary Ninja
 ```
 
+You don't need an export first. When an agent calls `open` on a binary or database, ToCode waits for the backend's analysis but decompiles nothing up front, so the agent can start querying, renaming, and decompiling single functions right away. To get the whole program on disk, the agent calls `decompile_binary` (or `open` with `export=true`); this decompiles every function and can take minutes to hours on a large binary.
+
 `--install omc` and `--install omp` add the `tocode` server to `~/.omc/agent/mcp.json` and `~/.omp/agent/mcp.json` ([oh-my-pi](https://github.com/can1357/oh-my-pi)), keeping your other servers; `OMC_CODING_AGENT_DIR` and `PI_CODING_AGENT_DIR` move those folders. `--install all` registers every client (Claude Code is skipped when its CLI is not installed).
 
 ### Go programs
